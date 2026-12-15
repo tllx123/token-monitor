@@ -144,10 +144,21 @@ def main() -> None:
 
     import webview
 
+    # 在 Windows 下设置独立 AppUserModelID，避免任务栏归并到默认 pythonw 图标
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("TokenPrism.Monitor.Desktop")
+        except Exception:
+            pass
+
     # 启动桌面窗口前先做一次快速增量同步，确保打开即有数据
     api.refresh_data(force=False)
     server, actual_port = start_local_server(api, port=0)
     url = f"http://127.0.0.1:{actual_port}/index.html"
+    icon_file = _resource_path(os.path.join("web", "icon.ico"))
+    icon_arg = icon_file if os.path.isfile(icon_file) else None
     window = webview.create_window(
         "Token Prism · AI Token 用量透镜",
         url=url,
@@ -159,7 +170,7 @@ def main() -> None:
     )
     api.attach_window(window)
     try:
-        webview.start(gui="edgechromium")
+        webview.start(gui="edgechromium", icon=icon_arg)
     finally:
         server.shutdown()
 

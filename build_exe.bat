@@ -10,7 +10,7 @@ if errorlevel 1 (
     echo Installing PyInstaller...
     ".venv\Scripts\pip.exe" install "pyinstaller>=6.0"
 )
-".venv\Scripts\pyinstaller.exe" --noconfirm --clean --onedir --windowed --name "TokenPrism" --add-data "web;web" main.py
+".venv\Scripts\pyinstaller.exe" --noconfirm --clean --onedir --windowed --name "TokenPrism" --icon "web\icon.ico" --add-data "web;web" main.py
 echo.
 echo Build finished: dist\TokenPrism\TokenPrism.exe
 pause
