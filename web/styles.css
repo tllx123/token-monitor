@@ -196,9 +196,10 @@ html, body {
 .app-shell {
   position: relative;
   z-index: 1;
-  max-width: 1560px;
+  width: 100%;
+  max-width: none;
   margin: 0 auto;
-  padding: 18px 22px 36px;
+  padding: 18px 24px 36px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -802,7 +803,8 @@ html[data-theme="dark"] .icon-moon { display: none; }
 
 .table-wrap {
   overflow-x: auto;
-  max-height: 460px;
+  max-height: 58vh;
+  min-height: 360px;
   overflow-y: auto;
   border-radius: 12px;
 }
@@ -823,7 +825,7 @@ html[data-theme="dark"] .icon-moon { display: none; }
   color: var(--text-secondary);
   font-weight: 600;
   text-align: left;
-  padding: 10px 12px;
+  padding: 9px 10px;
   border-bottom: 1px solid var(--table-divider);
   white-space: nowrap;
   cursor: pointer;
@@ -846,7 +848,7 @@ html[data-theme="dark"] .data-table th {
 }
 
 .data-table td {
-  padding: 9px 12px;
+  padding: 9px 10px;
   border-bottom: 1px solid var(--table-divider);
   white-space: nowrap;
 }
@@ -1111,6 +1113,107 @@ html[data-theme="dark"] .data-table th {
   color: var(--accent-indigo);
 }
 
+.subagent-toggle-btn {
+  appearance: none;
+  border: 1px solid rgba(99, 102, 241, 0.28);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-indigo-bg);
+  color: var(--accent-indigo);
+  cursor: pointer;
+  transition: transform 120ms ease, background-color var(--transition), border-color var(--transition);
+}
+
+.subagent-toggle-btn:hover,
+.subagent-toggle-btn.expanded {
+  background: rgba(99, 102, 241, 0.2);
+  border-color: rgba(99, 102, 241, 0.5);
+  transform: translateY(-0.5px);
+}
+
+.group-badge {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-teal-bg);
+  color: var(--accent-teal);
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-filter-select {
+  height: 30px;
+  max-width: 190px;
+  font-size: 12px;
+  border-radius: var(--radius-pill);
+  padding: 0 10px;
+}
+
+.data-table tbody tr.group-header-row {
+  cursor: pointer;
+  background: var(--glass-bg-subtle);
+  font-weight: 600;
+}
+
+.data-table tbody tr.group-header-row:hover {
+  background: var(--glass-hover);
+}
+
+.group-header-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.group-chevron {
+  display: inline-block;
+  font-size: 12px;
+  color: var(--text-secondary);
+  width: 12px;
+  text-align: center;
+}
+
+.group-count-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-blue-bg);
+  color: var(--accent-blue);
+  font-variant-numeric: tabular-nums;
+}
+
+.data-table tbody tr.group-child-row td:first-child {
+  padding-left: 24px;
+}
+
+.data-table tbody tr.subagent-child-row {
+  background: var(--glass-bg-subtle);
+}
+
+.data-table tbody tr.subagent-child-row td:first-child {
+  padding-left: 22px;
+}
+
+.data-table tbody tr.subagent-child-row.group-child-row td:first-child {
+  padding-left: 34px;
+}
+
+.subagent-branch-mark {
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
 .model-extra-tag {
   display: inline-block;
   margin-left: 5px;
@@ -1194,6 +1297,62 @@ html[data-theme="dark"] .data-table th {
   font-variant-numeric: tabular-nums;
   font-size: 16px;
   font-weight: 700;
+}
+
+.session-stat-sub {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--accent-indigo);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-subagents-panel {
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--glass-border-outer);
+}
+
+.session-subagents-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  list-style: none;
+}
+
+.session-subagents-meta {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.session-subagents-table-wrap {
+  margin-top: 8px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.subagent-panel-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-panel-id {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
 }
 
 .session-models-strip {

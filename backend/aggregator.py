@@ -12,7 +12,7 @@ from typing import Any
 from .cache_db import get_cache_conn
 from .models import TZ_CN
 from .pricing import calculate_cost, resolve_model_pricing
-from .session_titles import load_session_titles
+from .session_titles import load_session_titles, resolve_root_session_id
 
 
 def _build_where(params: dict[str, Any]) -> tuple[str, list[Any]]:
@@ -85,19 +85,21 @@ def query_dashboard(params: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
             args,
         ).fetchall()
 
-        # 单独统计整体去重会话数与各软件去重会话数
-        total_sessions_row = conn.execute(
-            f"SELECT COUNT(DISTINCT source || '::' || session_id) FROM events {where_sql}",
+        # 单独统计整体去重会话数与各软件去重会话数（按归并后的主会话口径去重）
+        titles_map = load_session_titles(cfg)
+        ev_session_pairs = conn.execute(
+            f"SELECT DISTINCT source, session_id FROM events {where_sql}",
             args,
-        ).fetchone()
-        total_sessions = int(total_sessions_row[0] or 0) if total_sessions_row else 0
+        ).fetchall()
+        root_pairs: set[tuple[str, str]] = set()
+        src_root_sets: dict[str, set[str]] = defaultdict(set)
+        for src, sid in ev_session_pairs:
+            root_sid = resolve_root_session_id(src, sid, titles_map)
+            root_pairs.add((src, root_sid))
+            src_root_sets[src].add(root_sid)
 
-        src_sessions: dict[str, int] = {}
-        for s, scnt in conn.execute(
-            f"SELECT source, COUNT(DISTINCT session_id) FROM events {where_sql} GROUP BY source",
-            args,
-        ):
-            src_sessions[s] = int(scnt or 0)
+        total_sessions = len(root_pairs)
+        src_sessions: dict[str, int] = {s: len(sids) for s, sids in src_root_sets.items()}
 
         kpi = {
             "total_tokens": 0,
@@ -325,13 +327,17 @@ def query_dashboard(params: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
             item["total_tokens"] += tot_i
             item["cost_display"] += disp
 
-        # 补上每日真实去重会话数
-        for dstr, scnt in conn.execute(
-            f"SELECT date_str, COUNT(DISTINCT source || '::' || session_id) FROM events {where_sql} GROUP BY date_str",
+        # 补上每日真实去重会话数（按主会话口径去重）
+        date_root_sets: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        for dstr, src, sid in conn.execute(
+            f"SELECT DISTINCT date_str, source, session_id FROM events {where_sql}",
             args,
         ):
+            root_sid = resolve_root_session_id(src, sid, titles_map)
+            date_root_sets[dstr].add((src, root_sid))
+        for dstr, rset in date_root_sets.items():
             if dstr in date_acc:
-                date_acc[dstr]["sessions"] = int(scnt or 0)
+                date_acc[dstr]["sessions"] = len(rset)
 
         by_date = []
         for dstr in sorted(date_acc.keys(), reverse=True):
@@ -341,7 +347,7 @@ def query_dashboard(params: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
             it["cost_display"] = round(it["cost_display"], 4)
             by_date.append(it)
 
-        # 5. 会话明细（单次 SQL 按软件×会话×模型聚合，默认按费用降序，最多返回 1000 条）
+        # 5. 会话明细（将子代理归并收入所属主会话累加，同时保留 subagents 列表供展开，默认按费用降序，最多返回 1000 条）
         sess_model_rows = conn.execute(
             f"""
             SELECT source, session_id, model, MIN(date_str), MAX(date_str), MAX(ts_sec),
@@ -354,8 +360,53 @@ def query_dashboard(params: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
             args,
         ).fetchall()
 
+        def _new_sess_acc(src_val: str, sid_val: str, dmin_val: str, dmax_val: str, ts_val: int) -> dict[str, Any]:
+            return {
+                "source": src_val,
+                "session_id": sid_val,
+                "date_min": dmin_val,
+                "date_max": dmax_val,
+                "last_ts": ts_val,
+                "calls": 0,
+                "input_tokens": 0,
+                "cache_read_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cost_display": 0.0,
+                "model_tokens": {},
+                "sub_acc": {},
+            }
+
+        def _add_to_acc(
+            target: dict[str, Any],
+            mod_val: str,
+            dmin_val: str,
+            dmax_val: str,
+            ts_val: int,
+            calls_val: int,
+            inp_val: int,
+            cr_val: int,
+            out_val: int,
+            tot_val: int,
+            cost_val: float,
+        ) -> None:
+            if dmin_val < target["date_min"]:
+                target["date_min"] = dmin_val
+            if dmax_val > target["date_max"]:
+                target["date_max"] = dmax_val
+            if ts_val > target["last_ts"]:
+                target["last_ts"] = ts_val
+            target["calls"] += calls_val
+            target["input_tokens"] += inp_val
+            target["cache_read_tokens"] += cr_val
+            target["output_tokens"] += out_val
+            target["total_tokens"] += tot_val
+            target["cost_display"] += cost_val
+            target["model_tokens"][mod_val] = target["model_tokens"].get(mod_val, 0) + tot_val
+
         sess_acc: dict[tuple[str, str], dict[str, Any]] = {}
         for src, sid, mod, dmin, dmax, ts_max, calls, inp, cr, cw, out, tot in sess_model_rows:
+            calls_i = int(calls or 0)
             inp_i = int(inp or 0)
             cr_i = int(cr or 0)
             cw_i = int(cw or 0)
@@ -363,39 +414,22 @@ def query_dashboard(params: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
             tot_i = int(tot or 0)
             ts_i = int(ts_max or 0)
             _, d_cost, _ = calculate_cost(mod, inp_i, cr_i, cw_i, out_i, cfg)
-            key = (src, sid)
+
+            root_sid = resolve_root_session_id(src, sid, titles_map)
+            key = (src, root_sid)
             item = sess_acc.get(key)
             if item is None:
-                item = {
-                    "source": src,
-                    "session_id": sid,
-                    "date_min": dmin,
-                    "date_max": dmax,
-                    "last_ts": ts_i,
-                    "calls": 0,
-                    "input_tokens": 0,
-                    "cache_read_tokens": 0,
-                    "output_tokens": 0,
-                    "total_tokens": 0,
-                    "cost_display": 0.0,
-                    "model_tokens": {},
-                }
+                item = _new_sess_acc(src, root_sid, dmin, dmax, ts_i)
                 sess_acc[key] = item
-            if dmin < item["date_min"]:
-                item["date_min"] = dmin
-            if dmax > item["date_max"]:
-                item["date_max"] = dmax
-            if ts_i > item["last_ts"]:
-                item["last_ts"] = ts_i
-            item["calls"] += int(calls or 0)
-            item["input_tokens"] += inp_i
-            item["cache_read_tokens"] += cr_i
-            item["output_tokens"] += out_i
-            item["total_tokens"] += tot_i
-            item["cost_display"] += d_cost
-            item["model_tokens"][mod] = item["model_tokens"].get(mod, 0) + tot_i
+            _add_to_acc(item, mod, dmin, dmax, ts_i, calls_i, inp_i, cr_i, out_i, tot_i, d_cost)
 
-        titles_map = load_session_titles(cfg)
+            if sid != root_sid:
+                sub_item = item["sub_acc"].get(sid)
+                if sub_item is None:
+                    sub_item = _new_sess_acc(src, sid, dmin, dmax, ts_i)
+                    item["sub_acc"][sid] = sub_item
+                _add_to_acc(sub_item, mod, dmin, dmax, ts_i, calls_i, inp_i, cr_i, out_i, tot_i, d_cost)
+
         top_sessions: list[dict[str, Any]] = []
         for item in sorted(sess_acc.values(), key=lambda x: (-x["cost_display"], -x["total_tokens"]))[:1000]:
             primary_model = max(item["model_tokens"].items(), key=lambda kv: kv[1])[0] if item["model_tokens"] else "Unknown"
@@ -409,11 +443,51 @@ def query_dashboard(params: dict[str, Any], cfg: dict[str, Any]) -> dict[str, An
             )
             t_info = titles_map.get((item["source"], item["session_id"])) or {}
             title = t_info.get("title") or f"会话 {item['session_id'][:8]}"
+            root_group = t_info.get("group") or ""
+
+            subagents_list: list[dict[str, Any]] = []
+            for sub_raw in sorted(item["sub_acc"].values(), key=lambda x: (-x["cost_display"], -x["total_tokens"])):
+                st_info = titles_map.get((sub_raw["source"], sub_raw["session_id"])) or {}
+                s_agent = st_info.get("agent_name") or ""
+                s_title = st_info.get("title") or (f"子代理 · {s_agent}" if s_agent else f"子代理 ({sub_raw['session_id'][:8]})")
+                s_primary = max(sub_raw["model_tokens"].items(), key=lambda kv: kv[1])[0] if sub_raw["model_tokens"] else "Unknown"
+                s_dmin = sub_raw["date_min"]
+                s_dmax = sub_raw["date_max"]
+                s_last_ts = sub_raw["last_ts"]
+                s_last_str = (
+                    datetime.fromtimestamp(s_last_ts, tz=timezone.utc).astimezone(TZ_CN).strftime("%Y-%m-%d %H:%M")
+                    if s_last_ts > 0
+                    else ""
+                )
+                subagents_list.append({
+                    "source": sub_raw["source"],
+                    "session_id": sub_raw["session_id"],
+                    "parent_session_id": item["session_id"],
+                    "agent_name": s_agent,
+                    "title": s_title,
+                    "group": st_info.get("group") or root_group,
+                    "can_inspect": sub_raw["source"] in ("Antigravity", "WorkBuddy", "CodeBuddy"),
+                    "date_range": s_dmin if s_dmin == s_dmax else f"{s_dmin} ~ {s_dmax}",
+                    "last_ts": s_last_ts,
+                    "last_time_str": s_last_str,
+                    "primary_model": s_primary,
+                    "model_count": len(sub_raw["model_tokens"]),
+                    "calls": sub_raw["calls"],
+                    "input_tokens": sub_raw["input_tokens"],
+                    "cache_read_tokens": sub_raw["cache_read_tokens"],
+                    "output_tokens": sub_raw["output_tokens"],
+                    "total_tokens": sub_raw["total_tokens"],
+                    "cost_display": round(sub_raw["cost_display"], 4),
+                })
+
             top_sessions.append({
                 "source": item["source"],
                 "session_id": item["session_id"],
                 "title": title,
-                "is_subagent": bool(t_info.get("is_subagent", False)),
+                "group": root_group,
+                "is_subagent": False,
+                "subagent_count": len(subagents_list),
+                "subagents": subagents_list,
                 "can_inspect": item["source"] in ("Antigravity", "WorkBuddy", "CodeBuddy"),
                 "date_range": dmin if dmin == dmax else f"{dmin} ~ {dmax}",
                 "last_ts": last_ts,
@@ -527,9 +601,9 @@ def build_csv_export(params: dict[str, Any], table_type: str, cfg: dict[str, Any
         for r in data["by_date"]:
             writer.writerow([r["date"], r["calls"], r["sessions"], r["input_tokens"], r["cache_read_tokens"], r["cache_write_tokens"], r["output_tokens"], r["total_tokens"], r["cache_hit_rate"], r["cost_display"]])
     elif table_type == "session":
-        writer.writerow(["软件", "会话标题", "会话ID", "日期范围", "主模型", "调用次数", "新增输入", "缓存读取", "输出", "总Token", f"估算费用({currency})"])
+        writer.writerow(["软件", "所属分组", "会话标题", "会话ID", "子代理数", "日期范围", "主模型", "调用次数", "新增输入", "缓存读取", "输出", "总Token", f"估算费用({currency})"])
         for r in data["top_sessions"]:
-            writer.writerow([r["source"], r.get("title", ""), r["session_id"], r["date_range"], r["primary_model"], r["calls"], r["input_tokens"], r["cache_read_tokens"], r["output_tokens"], r["total_tokens"], r["cost_display"]])
+            writer.writerow([r["source"], r.get("group", ""), r.get("title", ""), r["session_id"], r.get("subagent_count", 0), r["date_range"], r["primary_model"], r["calls"], r["input_tokens"], r["cache_read_tokens"], r["output_tokens"], r["total_tokens"], r["cost_display"]])
     else:
         writer.writerow(["软件", "模型", "调用次数", "会话数", "新增输入", "缓存读取", "缓存写入", "输出", "总Token", "缓存命中率(%)", f"估算费用({currency})", "定价来源"])
         for r in data["by_source_model"]:

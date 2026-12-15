@@ -50,6 +50,10 @@
     sessionSort: "cost_desc",
     sessionModelFilter: "",
     sessionSearch: "",
+    sessionGroupFilter: "",
+    sessionViewMode: "flat",
+    collapsedGroups: {},
+    expandedSubagents: {},
   };
 
   const charts = {};
@@ -787,18 +791,107 @@
     return d.by_source_model || [];
   }
 
+  function renderTableCell(r, c, statusLabel) {
+    const val = r[c.key];
+    if (c.key === "source") {
+      const col = sourceColor(val, 0);
+      return `<td><span class="src-badge"><span class="dot" style="background:${col}"></span>${escHtml(val)}</span></td>`;
+    }
+    if (c.type === "session_title") {
+      const subKey = `${r.source}::${r.session_id}`;
+      const isExpanded = Boolean(state.expandedSubagents[subKey]);
+      let subBadge = "";
+      if (r.subagent_count > 0) {
+        subBadge = `<button type="button" class="subagent-toggle-btn${isExpanded ? " expanded" : ""}" data-sub-toggle="${escHtml(subKey)}" title="点击展开或收起该会话下的子代理消耗">含 ${r.subagent_count} 子代理 ${isExpanded ? "▾" : "▸"}</button>`;
+      } else if (r.is_subagent) {
+        subBadge = `<span class="subagent-tag">子代理${r.agent_name ? ` · ${escHtml(r.agent_name)}` : ""}</span>`;
+      }
+      const grpBadge = r.group ? `<span class="group-badge" title="所属分组: ${escHtml(r.group)}">${escHtml(r.group)}</span>` : "";
+      return `<td class="session-title-cell" title="${escHtml(val)}&#10;ID: ${escHtml(r.session_id)}${r.group ? `&#10;分组: ${escHtml(r.group)}` : ""}">
+        <div class="session-title-main">${escHtml(val)}</div>
+        <div class="session-title-sub"><span>${escHtml(String(r.session_id || "").slice(0, 8))}</span>${grpBadge}${subBadge}</div>
+      </td>`;
+    }
+    if (c.type === "session_date") {
+      return `<td title="最新活动: ${escHtml(r.last_time_str || r.date_range)}">${escHtml(r.date_range)}</td>`;
+    }
+    if (c.type === "primary_model") {
+      const extra = r.model_count > 1 ? `<span class="model-extra-tag">+${r.model_count - 1}</span>` : "";
+      return `<td>${escHtml(val)}${extra}</td>`;
+    }
+    if (c.type === "session_action") {
+      const label = r.can_inspect ? "问答明细 ▸" : "模型汇总 ▸";
+      return `<td><button type="button" class="detail-link-btn" data-inspect-source="${escHtml(r.source)}" data-inspect-sid="${escHtml(r.session_id)}">${label}</button></td>`;
+    }
+    if (c.type === "num") return `<td class="num">${fmtInt(val)}</td>`;
+    if (c.type === "pct") return `<td class="num">${Number(val || 0).toFixed(2)}%</td>`;
+    if (c.type === "cost") return `<td class="num">${fmtMoney(val, state.currency)}</td>`;
+    if (c.type === "mono") return `<td class="mono-cell" title="${escHtml(val)}">${escHtml(val)}</td>`;
+    if (c.type === "status") {
+      const [lbl, cls] = statusLabel[val] || [val, "status-fallback"];
+      return `<td><span class="status-tag ${cls}" data-unpriced-model="${val === "unpriced" ? escHtml(r.model) : ""}">${lbl}</span></td>`;
+    }
+    return `<td>${escHtml(val)}</td>`;
+  }
+
+  function syncSessionGroupControls(allSessions) {
+    const isSession = state.activeTab === "session";
+    const viewToggle = document.getElementById("sessionViewToggle");
+    const groupSel = document.getElementById("sessionGroupFilter");
+    const sortToggle = document.getElementById("sessionTableSortToggle");
+
+    if (viewToggle) {
+      viewToggle.classList.toggle("hidden", !isSession);
+      viewToggle.querySelectorAll("[data-sview]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.sview === state.sessionViewMode);
+      });
+    }
+    if (sortToggle) {
+      sortToggle.classList.toggle("hidden", !isSession);
+      sortToggle.querySelectorAll("[data-tsort]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.tsort === state.sortKey);
+      });
+    }
+    if (!groupSel) return;
+    groupSel.classList.toggle("hidden", !isSession);
+    if (!isSession) return;
+
+    const grpMap = new Map();
+    let ungroupedCnt = 0;
+    (allSessions || []).forEach((s) => {
+      if (s.group) {
+        const cur = grpMap.get(s.group) || { count: 0, cost: 0 };
+        cur.count += 1;
+        cur.cost += Number(s.cost_display || 0);
+        grpMap.set(s.group, cur);
+      } else {
+        ungroupedCnt += 1;
+      }
+    });
+    const sortedGroups = [...grpMap.entries()].sort((a, b) => b[1].cost - a[1].cost);
+    let opts = `<option value="">全部分组 (${(allSessions || []).length})</option>`;
+    sortedGroups.forEach(([gname, info]) => {
+      opts += `<option value="${escHtml(gname)}">${escHtml(gname)} (${info.count})</option>`;
+    });
+    if (ungroupedCnt > 0) {
+      opts += `<option value="__UNGROUPED__">未分组 (${ungroupedCnt})</option>`;
+    }
+    groupSel.innerHTML = opts;
+    if (state.sessionGroupFilter && (grpMap.has(state.sessionGroupFilter) || (state.sessionGroupFilter === "__UNGROUPED__" && ungroupedCnt > 0))) {
+      groupSel.value = state.sessionGroupFilter;
+    } else {
+      state.sessionGroupFilter = "";
+      groupSel.value = "";
+    }
+  }
+
   function renderTable() {
     const cols = TABLE_COLUMNS[state.activeTab] || TABLE_COLUMNS.source_model;
     const thead = document.getElementById("detailTableHead");
     const tbody = document.getElementById("detailTableBody");
 
-    const sessionSortToggle = document.getElementById("sessionTableSortToggle");
-    if (sessionSortToggle) {
-      sessionSortToggle.classList.toggle("hidden", state.activeTab !== "session");
-      sessionSortToggle.querySelectorAll("[data-tsort]").forEach((b) => {
-        b.classList.toggle("active", b.dataset.tsort === state.sortKey);
-      });
-    }
+    const rawRows = getTabRows();
+    syncSessionGroupControls(state.activeTab === "session" ? rawRows : []);
 
     thead.innerHTML =
       "<tr>" +
@@ -812,21 +905,59 @@
       "</tr>";
 
     const q = state.searchText.trim().toLowerCase();
-    let rows = getTabRows().filter((r) => {
+    let rows = rawRows.filter((r) => {
+      if (state.activeTab === "session" && state.sessionGroupFilter) {
+        if (state.sessionGroupFilter === "__UNGROUPED__") {
+          if (r.group) return false;
+        } else if (r.group !== state.sessionGroupFilter) {
+          return false;
+        }
+      }
       if (!q) return true;
-      return Object.values(r).some((v) => String(v || "").toLowerCase().includes(q));
+      const hitSelf = Object.entries(r).some(([k, v]) => k !== "subagents" && String(v || "").toLowerCase().includes(q));
+      if (hitSelf) return true;
+      if (Array.isArray(r.subagents)) {
+        return r.subagents.some((sub) =>
+          [sub.session_id, sub.title, sub.agent_name, sub.primary_model].some((v) =>
+            String(v || "").toLowerCase().includes(q)
+          )
+        );
+      }
+      return false;
     });
 
+    const renderSubagentRows = (parentRow, colsList, isGroupedChild) => {
+      if (!parentRow.subagents || parentRow.subagents.length === 0) return "";
+      const subKey = `${parentRow.source}::${parentRow.session_id}`;
+      if (!state.expandedSubagents[subKey]) return "";
+      return parentRow.subagents
+        .map((sub) => {
+          const subRowObj = { ...sub, is_subagent: true, subagent_count: 0, group: "" };
+          const tds = colsList
+            .map((c) => {
+              if (c.key === "source") {
+                return `<td><span class="subagent-branch-mark">↳</span><span class="subagent-tag">${escHtml(sub.agent_name || "子代理")}</span></td>`;
+              }
+              return renderTableCell(subRowObj, c, statusLabel);
+            })
+            .join("");
+          const cls = `clickable-row subagent-child-row${isGroupedChild ? " group-child-row" : ""}`;
+          return `<tr class="${cls}" data-inspect-source="${escHtml(sub.source)}" data-inspect-sid="${escHtml(sub.session_id)}">${tds}</tr>`;
+        })
+        .join("");
+    };
+
     const sortCol = cols.find((c) => c.key === state.sortKey) || cols.find((c) => c.key === "total_tokens") || cols[0];
+    const compareItems = (a, b) => {
+      const va = a[sortCol.key];
+      const vb = b[sortCol.key];
+      let cmp = 0;
+      if (typeof va === "number" && typeof vb === "number") cmp = va - vb;
+      else cmp = String(va || "").localeCompare(String(vb || ""), "zh-CN");
+      return state.sortDesc ? -cmp : cmp;
+    };
     if (sortCol) {
-      rows = [...rows].sort((a, b) => {
-        const va = a[sortCol.key];
-        const vb = b[sortCol.key];
-        let cmp = 0;
-        if (typeof va === "number" && typeof vb === "number") cmp = va - vb;
-        else cmp = String(va || "").localeCompare(String(vb || ""), "zh-CN");
-        return state.sortDesc ? -cmp : cmp;
-      });
+      rows = [...rows].sort(compareItems);
     }
 
     if (rows.length === 0) {
@@ -841,48 +972,89 @@
       unpriced: ["未定价(点此设置)", "status-unpriced"],
     };
 
+    if (state.activeTab === "session" && state.sessionViewMode === "grouped") {
+      const groupsMap = new Map();
+      rows.forEach((r) => {
+        const gKey = r.group || "__UNGROUPED__";
+        let grp = groupsMap.get(gKey);
+        if (!grp) {
+          grp = {
+            groupKey: gKey,
+            title: r.group || "未分组",
+            sources: new Set(),
+            items: [],
+            calls: 0,
+            input_tokens: 0,
+            cache_read_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 0,
+            cost_display: 0,
+            last_ts: 0,
+            primary_model: r.primary_model || "",
+          };
+          groupsMap.set(gKey, grp);
+        }
+        grp.items.push(r);
+        grp.sources.add(r.source);
+        grp.calls += Number(r.calls || 0);
+        grp.input_tokens += Number(r.input_tokens || 0);
+        grp.cache_read_tokens += Number(r.cache_read_tokens || 0);
+        grp.output_tokens += Number(r.output_tokens || 0);
+        grp.total_tokens += Number(r.total_tokens || 0);
+        grp.cost_display += Number(r.cost_display || 0);
+        if (Number(r.last_ts || 0) > grp.last_ts) grp.last_ts = Number(r.last_ts || 0);
+      });
+
+      const grpList = [...groupsMap.values()];
+      if (sortCol) {
+        grpList.sort((a, b) => {
+          if (a.groupKey === "__UNGROUPED__" && b.groupKey !== "__UNGROUPED__") return 1;
+          if (b.groupKey === "__UNGROUPED__" && a.groupKey !== "__UNGROUPED__") return -1;
+          return compareItems(a, b);
+        });
+      }
+
+      tbody.innerHTML = grpList
+        .map((g) => {
+          const collapsed = Boolean(state.collapsedGroups[g.groupKey]);
+          const chevron = collapsed ? "▸" : "▾";
+          const srcTags = [...g.sources]
+            .map((s) => `<span class="src-badge"><span class="dot" style="background:${sourceColor(s, 0)}"></span>${escHtml(s)}</span>`)
+            .join(" ");
+          const hdr = `<tr class="group-header-row" data-group-toggle="${escHtml(g.groupKey)}">
+            <td><span class="group-header-title"><span class="group-chevron">${chevron}</span>${srcTags}</span></td>
+            <td><span class="group-header-title"><strong>${escHtml(g.title)}</strong><span class="group-count-pill">${g.items.length} 会话</span></span></td>
+            <td>--</td>
+            <td style="color:var(--text-secondary)">分组汇总</td>
+            <td class="num">${fmtInt(g.calls)}</td>
+            <td class="num">${fmtInt(g.input_tokens)}</td>
+            <td class="num">${fmtInt(g.cache_read_tokens)}</td>
+            <td class="num">${fmtInt(g.output_tokens)}</td>
+            <td class="num"><strong>${fmtInt(g.total_tokens)}</strong></td>
+            <td class="num"><strong>${fmtMoney(g.cost_display, state.currency)}</strong></td>
+            <td style="color:var(--text-muted);font-size:11.5px;">${collapsed ? "点击展开" : "点击收起"}</td>
+          </tr>`;
+          if (collapsed) return hdr;
+          const childrenHtml = g.items
+            .map((r) => {
+              const tds = cols.map((c) => renderTableCell(r, c, statusLabel)).join("");
+              const mainTr = `<tr class="clickable-row group-child-row" data-inspect-source="${escHtml(r.source)}" data-inspect-sid="${escHtml(r.session_id)}">${tds}</tr>`;
+              return mainTr + renderSubagentRows(r, cols, true);
+            })
+            .join("");
+          return hdr + childrenHtml;
+        })
+        .join("");
+      return;
+    }
+
     tbody.innerHTML = rows
       .map((r) => {
-        const tds = cols
-          .map((c) => {
-            const val = r[c.key];
-            if (c.key === "source") {
-              const col = sourceColor(val, 0);
-              return `<td><span class="src-badge"><span class="dot" style="background:${col}"></span>${escHtml(val)}</span></td>`;
-            }
-            if (c.type === "session_title") {
-              const subBadge = r.is_subagent ? `<span class="subagent-tag">子代理</span>` : "";
-              return `<td class="session-title-cell" title="${escHtml(val)}&#10;ID: ${escHtml(r.session_id)}">
-                <div class="session-title-main">${escHtml(val)}</div>
-                <div class="session-title-sub"><span>${escHtml(String(r.session_id || "").slice(0, 8))}</span>${subBadge}</div>
-              </td>`;
-            }
-            if (c.type === "session_date") {
-              return `<td title="最新活动: ${escHtml(r.last_time_str || r.date_range)}">${escHtml(r.date_range)}</td>`;
-            }
-            if (c.type === "primary_model") {
-              const extra = r.model_count > 1 ? `<span class="model-extra-tag">+${r.model_count - 1}</span>` : "";
-              return `<td>${escHtml(val)}${extra}</td>`;
-            }
-            if (c.type === "session_action") {
-              const label = r.can_inspect ? "问答明细 ▸" : "模型汇总 ▸";
-              return `<td><button type="button" class="detail-link-btn" data-inspect-source="${escHtml(r.source)}" data-inspect-sid="${escHtml(r.session_id)}">${label}</button></td>`;
-            }
-            if (c.type === "num") return `<td class="num">${fmtInt(val)}</td>`;
-            if (c.type === "pct") return `<td class="num">${Number(val || 0).toFixed(2)}%</td>`;
-            if (c.type === "cost") return `<td class="num">${fmtMoney(val, state.currency)}</td>`;
-            if (c.type === "mono") return `<td class="mono-cell" title="${escHtml(val)}">${escHtml(val)}</td>`;
-            if (c.type === "status") {
-              const [lbl, cls] = statusLabel[val] || [val, "status-fallback"];
-              return `<td><span class="status-tag ${cls}" data-unpriced-model="${val === "unpriced" ? escHtml(r.model) : ""}">${lbl}</span></td>`;
-            }
-            return `<td>${escHtml(val)}</td>`;
-          })
-          .join("");
+        const tds = cols.map((c) => renderTableCell(r, c, statusLabel)).join("");
         const rowAttr = state.activeTab === "session"
           ? ` class="clickable-row" data-inspect-source="${escHtml(r.source)}" data-inspect-sid="${escHtml(r.session_id)}"`
           : "";
-        return `<tr${rowAttr}>${tds}</tr>`;
+        return `<tr${rowAttr}>${tds}</tr>` + (state.activeTab === "session" ? renderSubagentRows(r, cols, false) : "");
       })
       .join("");
   }
@@ -906,6 +1078,9 @@
     document.getElementById("sessionModalIdText").textContent = `会话 ID: ${sessionId}`;
     document.getElementById("sessionSummaryStrip").innerHTML = "";
     document.getElementById("sessionModelsStrip").innerHTML = "";
+    document.getElementById("sessionSubagentsPanel").classList.add("hidden");
+    document.getElementById("sessionSubagentsPanel").innerHTML = "";
+    document.getElementById("sessionBackParentBtn").classList.add("hidden");
     document.getElementById("sessionDetailNote").classList.add("hidden");
     document.getElementById("sessionTurnsList").innerHTML = `<div class="empty-cell">正在读取本地日志并按问题拆分...</div>`;
 
@@ -931,7 +1106,26 @@
 
     document.getElementById("sessionModalTitle").textContent = d.title || `会话 ${d.session_id.slice(0, 8)}`;
     document.getElementById("sessionModalIdText").textContent =
-      `会话 ID: ${d.session_id}${d.is_subagent ? " · 子代理会话" : ""}`;
+      `会话 ID: ${d.session_id}${d.group ? ` · 分组: ${d.group}` : ""}${d.is_subagent ? ` · 子代理会话${d.agent_name ? ` (${d.agent_name})` : ""}` : ""}`;
+
+    const backBtn = document.getElementById("sessionBackParentBtn");
+    if (d.parent_session_id) {
+      backBtn.classList.remove("hidden");
+      backBtn.dataset.parentSource = d.source;
+      backBtn.dataset.parentSid = d.parent_session_id;
+      backBtn.title = d.parent_title ? `返回主会话: ${d.parent_title}` : "返回主会话";
+    } else {
+      backBtn.classList.add("hidden");
+    }
+
+    const subTokSubline =
+      sum.subagent_count > 0
+        ? `<div class="session-stat-sub">含 ${sum.subagent_count} 子代理 · ${fmtTokens(sum.subagent_tokens)}</div>`
+        : "";
+    const subCostSubline =
+      sum.subagent_count > 0
+        ? `<div class="session-stat-sub">含子代理 ${fmtMoney(sum.subagent_cost_display, cur)}</div>`
+        : "";
 
     document.getElementById("sessionSummaryStrip").innerHTML = `
       <div class="session-stat-box">
@@ -941,6 +1135,7 @@
       <div class="session-stat-box">
         <div class="session-stat-label">总 Token 消耗</div>
         <div class="session-stat-val">${fmtTokens(sum.total_tokens)}</div>
+        ${subTokSubline}
       </div>
       <div class="session-stat-box">
         <div class="session-stat-label">新增输入 / 缓存命中率</div>
@@ -949,8 +1144,47 @@
       <div class="session-stat-box">
         <div class="session-stat-label">估算费用 (${escHtml(cur)})</div>
         <div class="session-stat-val">${fmtMoney(sum.cost_display, cur)}</div>
+        ${subCostSubline}
       </div>
     `;
+
+    const subPanel = document.getElementById("sessionSubagentsPanel");
+    if (d.subagents && d.subagents.length > 0) {
+      const subRowsHtml = d.subagents
+        .map(
+          (sub) => `<tr class="clickable-row" data-inspect-sub-source="${escHtml(sub.source)}" data-inspect-sub-sid="${escHtml(sub.session_id)}">
+            <td><span class="subagent-tag">${escHtml(sub.agent_name || "子代理")}</span></td>
+            <td>
+              <div class="subagent-panel-title">${escHtml(sub.title)}</div>
+              <div class="subagent-panel-id">${escHtml(String(sub.session_id || "").slice(0, 8))} · ${escHtml(sub.date_range)}</div>
+            </td>
+            <td>${escHtml(sub.primary_model)}${sub.model_count > 1 ? ` <span class="model-extra-tag">+${sub.model_count - 1}</span>` : ""}</td>
+            <td class="num">${fmtInt(sub.calls)}</td>
+            <td class="num"><strong>${fmtTokens(sub.total_tokens)}</strong></td>
+            <td class="num">${fmtMoney(sub.cost_display, cur)}</td>
+            <td><button type="button" class="detail-link-btn" data-inspect-sub-source="${escHtml(sub.source)}" data-inspect-sub-sid="${escHtml(sub.session_id)}">查看步骤 ▸</button></td>
+          </tr>`
+        )
+        .join("");
+      subPanel.innerHTML = `<details open>
+        <summary class="session-subagents-summary">
+          <span>关联子代理任务 (${d.subagents.length})</span>
+          <span class="session-subagents-meta">共 ${fmtInt(sum.subagent_calls)} 次调用 · ${fmtTokens(sum.subagent_tokens)} · ${fmtMoney(sum.subagent_cost_display, cur)}（已计入上方总计）</span>
+        </summary>
+        <div class="session-subagents-table-wrap">
+          <table class="turn-models-table">
+            <thead>
+              <tr><th>角色</th><th>子代理会话</th><th>主模型</th><th class="num">调用</th><th class="num">总 Token</th><th class="num">估算费用</th><th>操作</th></tr>
+            </thead>
+            <tbody>${subRowsHtml}</tbody>
+          </table>
+        </div>
+      </details>`;
+      subPanel.classList.remove("hidden");
+    } else {
+      subPanel.innerHTML = "";
+      subPanel.classList.add("hidden");
+    }
 
     document.getElementById("sessionModelsStrip").innerHTML = (d.by_model || [])
       .map(
@@ -1413,6 +1647,18 @@
       renderTable();
     });
 
+    document.getElementById("sessionViewToggle").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-sview]");
+      if (!btn) return;
+      state.sessionViewMode = btn.dataset.sview;
+      renderTable();
+    });
+
+    document.getElementById("sessionGroupFilter").addEventListener("change", (e) => {
+      state.sessionGroupFilter = e.target.value;
+      renderTable();
+    });
+
     document.getElementById("sessionTableSortToggle").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-tsort]");
       if (!btn) return;
@@ -1439,6 +1685,20 @@
     });
 
     document.getElementById("detailTableBody").addEventListener("click", (e) => {
+      const subToggle = e.target.closest("[data-sub-toggle]");
+      if (subToggle) {
+        const key = subToggle.dataset.subToggle;
+        state.expandedSubagents[key] = !state.expandedSubagents[key];
+        renderTable();
+        return;
+      }
+      const grpRow = e.target.closest("[data-group-toggle]");
+      if (grpRow) {
+        const gKey = grpRow.dataset.groupToggle;
+        state.collapsedGroups[gKey] = !state.collapsedGroups[gKey];
+        renderTable();
+        return;
+      }
       const tag = e.target.closest("[data-unpriced-model]");
       if (tag && tag.dataset.unpricedModel) {
         openPricingModal(tag.dataset.unpricedModel);
@@ -1447,6 +1707,20 @@
       const inspectEl = e.target.closest("[data-inspect-sid]");
       if (inspectEl && inspectEl.dataset.inspectSid) {
         openSessionDetail(inspectEl.dataset.inspectSource, inspectEl.dataset.inspectSid);
+      }
+    });
+
+    document.getElementById("sessionBackParentBtn").addEventListener("click", (e) => {
+      const btn = e.currentTarget;
+      if (btn.dataset.parentSid) {
+        openSessionDetail(btn.dataset.parentSource, btn.dataset.parentSid);
+      }
+    });
+
+    document.getElementById("sessionSubagentsPanel").addEventListener("click", (e) => {
+      const target = e.target.closest("[data-inspect-sub-sid]");
+      if (target && target.dataset.inspectSubSid) {
+        openSessionDetail(target.dataset.inspectSubSource, target.dataset.inspectSubSid);
       }
     });
 

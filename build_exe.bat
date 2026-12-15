@@ -5,12 +5,33 @@ if not exist ".venv\Scripts\python.exe" (
     pause
     exit /b 1
 )
-".venv\Scripts\python.exe" -m pip show pyinstaller >nul 2>&1
+".venv\Scripts\python.exe" -m PyInstaller --version >nul 2>&1
 if errorlevel 1 (
     echo Installing PyInstaller...
-    ".venv\Scripts\pip.exe" install "pyinstaller>=6.0"
+    where uv >nul 2>&1
+    if not errorlevel 1 (
+        uv pip install --python ".venv\Scripts\python.exe" "pyinstaller>=6.0"
+    ) else (
+        ".venv\Scripts\python.exe" -m ensurepip --upgrade >nul 2>&1
+        ".venv\Scripts\python.exe" -m pip install "pyinstaller>=6.0"
+    )
+    if errorlevel 1 (
+        echo [ERROR] Failed to install PyInstaller.
+        pause
+        exit /b 1
+    )
 )
-".venv\Scripts\pyinstaller.exe" --noconfirm --clean --onedir --windowed --name "TokenPrism" --icon "web\icon.ico" --add-data "web;web" main.py
+".venv\Scripts\python.exe" build.py
+if errorlevel 1 (
+    echo [ERROR] Build failed.
+    pause
+    exit /b 1
+)
+if not exist "dist\TokenPrism\TokenPrism.exe" (
+    echo [ERROR] Build failed: dist\TokenPrism\TokenPrism.exe not found.
+    pause
+    exit /b 1
+)
 echo.
 echo Build finished: dist\TokenPrism\TokenPrism.exe
 pause

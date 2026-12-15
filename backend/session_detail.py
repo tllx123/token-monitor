@@ -13,7 +13,7 @@ from .cache_db import get_cache_conn
 from .models import TZ_CN, parse_iso_to_ts
 from .parsers.antigravity import _load_db_model_map, normalize_ag_model
 from .pricing import calculate_cost
-from .session_titles import load_session_titles
+from .session_titles import load_session_titles, resolve_root_session_id
 
 _RE_USER_REQUEST = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
 _RE_USER_QUERY = re.compile(r"<user_query>\s*([\s\S]*?)\s*</user_query>")
@@ -365,7 +365,26 @@ def get_session_detail(
     titles = load_session_titles(cfg)
     t_info = titles.get((source, session_id)) or {}
     title = t_info.get("title") or f"会话 {session_id[:8]}"
+    group_name = t_info.get("group") or ""
     is_subagent = bool(t_info.get("is_subagent", False))
+    agent_name = str(t_info.get("agent_name") or "")
+
+    parent_session_id = ""
+    parent_title = ""
+    if is_subagent:
+        root_sid = str(t_info.get("root_session_id") or "")
+        if root_sid and root_sid != session_id:
+            parent_session_id = root_sid
+            p_info = titles.get((source, root_sid)) or {}
+            parent_title = p_info.get("title") or f"会话 {root_sid[:8]}"
+
+    child_ids: list[str] = []
+    if not is_subagent:
+        child_ids = [
+            cid
+            for (s, cid), _info in titles.items()
+            if s == source and cid != session_id and resolve_root_session_id(s, cid, titles) == session_id
+        ]
 
     conn = get_cache_conn()
     try:
@@ -386,6 +405,21 @@ def get_session_detail(
             """,
             (source, session_id),
         ).fetchall()
+
+        sub_rows: list[Any] = []
+        if child_ids:
+            ph = ",".join("?" for _ in child_ids)
+            sub_rows = conn.execute(
+                f"""
+                SELECT session_id, model, MIN(date_str), MAX(date_str), MAX(ts_sec),
+                       COUNT(*), SUM(input_tokens), SUM(cache_read_tokens),
+                       SUM(cache_write_tokens), SUM(output_tokens), SUM(total_tokens)
+                FROM events
+                WHERE source = ? AND session_id IN ({ph})
+                GROUP BY session_id, model
+                """,
+                [source, *child_ids],
+            ).fetchall()
     finally:
         conn.close()
 
@@ -480,6 +514,126 @@ def get_session_detail(
         tot_all = sum(m["total_tokens"] for m in by_model)
         tot_cost = sum(m["cost_display"] for m in by_model)
 
+    own_calls = tot_calls
+    own_tokens = tot_all
+    own_cost = tot_cost
+
+    # 汇总关联子代理的明细与模型消耗，合并计入主会话总汇总
+    sub_acc: dict[str, dict[str, Any]] = {}
+    merged_models: dict[str, dict[str, Any]] = {
+        m["model"]: dict(m) for m in by_model
+    }
+    sub_calls = sub_in = sub_cr = sub_cw = sub_out = sub_all = 0
+    sub_cost = 0.0
+
+    for sub_sid, mod, dmin, dmax, ts_max, calls, inp, cr, cw, out, tot in sub_rows:
+        calls_i = int(calls or 0)
+        inp_i = int(inp or 0)
+        cr_i = int(cr or 0)
+        cw_i = int(cw or 0)
+        out_i = int(out or 0)
+        tot_i = int(tot or 0)
+        ts_i = int(ts_max or 0)
+        _, disp_cost, _ = calculate_cost(mod, inp_i, cr_i, cw_i, out_i, cfg)
+
+        sub_calls += calls_i
+        sub_in += inp_i
+        sub_cr += cr_i
+        sub_cw += cw_i
+        sub_out += out_i
+        sub_all += tot_i
+        sub_cost += disp_cost
+
+        mm = merged_models.get(mod)
+        if mm is None:
+            mm = {
+                "model": mod,
+                "calls": 0,
+                "input_tokens": 0,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cost_display": 0.0,
+            }
+            merged_models[mod] = mm
+        mm["calls"] += calls_i
+        mm["input_tokens"] += inp_i
+        mm["cache_read_tokens"] += cr_i
+        mm["cache_write_tokens"] += cw_i
+        mm["output_tokens"] += out_i
+        mm["total_tokens"] += tot_i
+        mm["cost_display"] += disp_cost
+
+        s_item = sub_acc.get(sub_sid)
+        if s_item is None:
+            s_item = {
+                "session_id": sub_sid,
+                "date_min": dmin,
+                "date_max": dmax,
+                "last_ts": ts_i,
+                "calls": 0,
+                "input_tokens": 0,
+                "cache_read_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cost_display": 0.0,
+                "model_tokens": {},
+            }
+            sub_acc[sub_sid] = s_item
+        if dmin < s_item["date_min"]:
+            s_item["date_min"] = dmin
+        if dmax > s_item["date_max"]:
+            s_item["date_max"] = dmax
+        if ts_i > s_item["last_ts"]:
+            s_item["last_ts"] = ts_i
+        s_item["calls"] += calls_i
+        s_item["input_tokens"] += inp_i
+        s_item["cache_read_tokens"] += cr_i
+        s_item["output_tokens"] += out_i
+        s_item["total_tokens"] += tot_i
+        s_item["cost_display"] += disp_cost
+        s_item["model_tokens"][mod] = s_item["model_tokens"].get(mod, 0) + tot_i
+
+    subagents: list[dict[str, Any]] = []
+    for s_raw in sorted(sub_acc.values(), key=lambda x: (-x["cost_display"], -x["total_tokens"])):
+        st_info = titles.get((source, s_raw["session_id"])) or {}
+        s_agent = str(st_info.get("agent_name") or "")
+        s_title = st_info.get("title") or (f"子代理 · {s_agent}" if s_agent else f"子代理 ({s_raw['session_id'][:8]})")
+        s_primary = max(s_raw["model_tokens"].items(), key=lambda kv: kv[1])[0] if s_raw["model_tokens"] else "Unknown"
+        s_last_str, _ = _fmt_ts(s_raw["last_ts"])
+        s_dmin = s_raw["date_min"]
+        s_dmax = s_raw["date_max"]
+        subagents.append({
+            "source": source,
+            "session_id": s_raw["session_id"],
+            "agent_name": s_agent,
+            "title": s_title,
+            "date_range": s_dmin if s_dmin == s_dmax else f"{s_dmin} ~ {s_dmax}",
+            "last_time_str": s_last_str,
+            "primary_model": s_primary,
+            "model_count": len(s_raw["model_tokens"]),
+            "calls": s_raw["calls"],
+            "input_tokens": s_raw["input_tokens"],
+            "cache_read_tokens": s_raw["cache_read_tokens"],
+            "output_tokens": s_raw["output_tokens"],
+            "total_tokens": s_raw["total_tokens"],
+            "cost_display": round(s_raw["cost_display"], 4),
+            "can_inspect": source in ("Antigravity", "WorkBuddy", "CodeBuddy"),
+        })
+
+    if subagents:
+        by_model = sorted(merged_models.values(), key=lambda x: -x["total_tokens"])
+        for m in by_model:
+            m["cost_display"] = round(m["cost_display"], 4)
+        tot_calls += sub_calls
+        tot_in += sub_in
+        tot_cr += sub_cr
+        tot_cw += sub_cw
+        tot_out += sub_out
+        tot_all += sub_all
+        tot_cost += sub_cost
+
     question_count = sum(1 for t in turns_data if not t["is_system"])
     denom = tot_in + tot_cr
     hit_rate = round((tot_cr / denom) * 100.0, 2) if denom > 0 else 0.0
@@ -488,7 +642,12 @@ def get_session_detail(
         "source": source,
         "session_id": session_id,
         "title": title,
+        "group": group_name,
         "is_subagent": is_subagent,
+        "agent_name": agent_name,
+        "parent_session_id": parent_session_id,
+        "parent_title": parent_title,
+        "subagents": subagents,
         "supported_turns": supported_turns,
         "note": note,
         "summary": {
@@ -502,6 +661,13 @@ def get_session_detail(
             "cache_hit_rate": hit_rate,
             "cost_display": round(tot_cost, 4),
             "currency": cfg.get("currency", "CNY"),
+            "subagent_count": len(subagents),
+            "subagent_calls": sub_calls,
+            "subagent_tokens": sub_all,
+            "subagent_cost_display": round(sub_cost, 4),
+            "own_calls": own_calls,
+            "own_tokens": own_tokens,
+            "own_cost_display": round(own_cost, 4),
         },
         "by_model": by_model,
         "turns": turns_data,

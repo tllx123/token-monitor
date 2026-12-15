@@ -268,6 +268,13 @@
           <button type="button" class="tab-btn" data-tab="session">会话明细 (含标题)</button>
         </div>
         <div class="table-actions">
+          <div class="segmented-pill sm hidden" id="sessionViewToggle" title="切换平铺或按项目分组统计">
+            <button type="button" class="seg-btn active" data-sview="flat">平铺</button>
+            <button type="button" class="seg-btn" data-sview="grouped">按分组</button>
+          </div>
+          <select id="sessionGroupFilter" class="glass-input group-filter-select hidden" aria-label="按分组筛选">
+            <option value="">全部分组</option>
+          </select>
           <div class="segmented-pill sm hidden" id="sessionTableSortToggle" title="切换会话排序方式">
             <button type="button" class="seg-btn active" data-tsort="cost_display">按费用</button>
             <button type="button" class="seg-btn" data-tsort="last_ts">按提问时间</button>
@@ -386,6 +393,7 @@
       <div class="modal-head">
         <div class="session-modal-head-info">
           <div class="session-modal-title-row">
+            <button type="button" class="glass-btn sm-btn hidden" id="sessionBackParentBtn">← 返回主会话</button>
             <span class="src-badge" id="sessionModalSourceBadge"></span>
             <h3 id="sessionModalTitle">会话问答明细</h3>
           </div>
@@ -396,6 +404,7 @@
 
       <div class="session-summary-strip" id="sessionSummaryStrip"></div>
       <div class="session-models-strip" id="sessionModelsStrip"></div>
+      <div class="session-subagents-panel hidden" id="sessionSubagentsPanel"></div>
 
       <div class="modal-toolbar">
         <div class="inline-field">
