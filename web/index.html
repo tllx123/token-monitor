@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Token Prism · AI Token 用量透镜</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="vendor/echarts.min.js"></script>
+</head>
+<body>
+  <!-- 顶部流光加载条与悬浮液态玻璃 Loading 胶囊 -->
+  <div class="top-loading-bar hidden" id="topLoadingBar" aria-hidden="true"></div>
+  <div class="loading-pill hidden" id="loadingPill" role="status" aria-live="polite">
+    <span class="loading-spinner" aria-hidden="true"></span>
+    <span id="loadingPillText">正在统计数据...</span>
+  </div>
+
+  <!-- 液态玻璃底层流动环境光场 -->
+  <div class="ambient-canvas" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- 顶部悬浮液态玻璃控制栏 -->
+    <header class="glass-dock">
+      <div class="dock-top">
+        <div class="brand">
+          <div class="brand-prism" aria-hidden="true">
+            <svg viewBox="0 0 28 28" width="26" height="26" fill="none">
+              <defs>
+                <linearGradient id="prismGrad" x1="3" y1="2" x2="25" y2="26" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#38BDF8" />
+                  <stop offset="55%" stop-color="#6366F1" />
+                  <stop offset="100%" stop-color="#10B981" />
+                </linearGradient>
+              </defs>
+              <path d="M14 2.5L25 21.5H3L14 2.5Z" stroke="url(#prismGrad)" stroke-width="2.2" stroke-linejoin="round" fill="url(#prismGrad)" fill-opacity="0.16"/>
+              <path d="M14 2.5V21.5M14 14L25 21.5M14 14L3 21.5" stroke="url(#prismGrad)" stroke-width="1.4" stroke-opacity="0.7"/>
+            </svg>
+          </div>
+          <div>
+            <h1 class="brand-title">Token Prism</h1>
+            <p class="brand-sub" id="syncStatusText">本地用量透镜 · 正在加载...</p>
+          </div>
+        </div>
+
+        <div class="dock-actions">
+          <div class="segmented-pill" id="currencyToggle" title="切换估算费用显示币种">
+            <button type="button" class="seg-btn active" data-currency="CNY">¥ CNY</button>
+            <button type="button" class="seg-btn" data-currency="USD">$ USD</button>
+          </div>
+
+          <button type="button" class="glass-btn" id="openPricingBtn" title="自定义模型单价与汇率">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M14.5 9a2.5 2.5 0 0 0-5 0c0 2 5 2 5 4.5a2.5 2.5 0 0 1-5 0M12 6v12"/></svg>
+            <span>模型单价</span>
+          </button>
+
+          <button type="button" class="glass-btn" id="openSettingsBtn" title="配置扫描目录与数据源">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"/></svg>
+            <span>数据源</span>
+          </button>
+
+          <button type="button" class="glass-btn icon-btn" id="themeToggleBtn" title="切换浅色 / 暗色主题" aria-label="切换主题">
+            <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+
+          <button type="button" class="glass-btn primary-btn" id="refreshBtn" title="增量扫描本机最新日志">
+            <svg class="spin-target" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+            <span>刷新数据</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="dock-filters">
+        <div class="filter-group">
+          <span class="filter-label">时间范围</span>
+          <div class="segmented-pill wrap-pill" id="presetPills">
+            <button type="button" class="seg-btn" data-preset="this_week">本周</button>
+            <button type="button" class="seg-btn" data-preset="last_week">上周</button>
+            <button type="button" class="seg-btn" data-preset="last_7d">近7天</button>
+            <button type="button" class="seg-btn active" data-preset="this_month">本月</button>
+            <button type="button" class="seg-btn" data-preset="last_month">上月</button>
+            <button type="button" class="seg-btn" data-preset="last_30d">近30天</button>
+            <button type="button" class="seg-btn" data-preset="this_year">今年全部</button>
+            <button type="button" class="seg-btn" data-preset="all">全量</button>
+          </div>
+          <div class="date-range-inputs">
+            <input type="date" id="startDateInput" class="glass-input date-input" aria-label="开始日期" />
+            <span class="range-sep">至</span>
+            <input type="date" id="endDateInput" class="glass-input date-input" aria-label="结束日期" />
+          </div>
+        </div>
+
+        <div class="filter-group right-group">
+          <span class="filter-label">粒度</span>
+          <div class="segmented-pill" id="granularityPills">
+            <button type="button" class="seg-btn active" data-gran="day">按天</button>
+            <button type="button" class="seg-btn" data-gran="week">按周</button>
+            <button type="button" class="seg-btn" data-gran="month">按月</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="dock-sources">
+        <span class="filter-label">软件筛选</span>
+        <div class="source-chips" id="sourceChips"></div>
+        <div class="active-model-badge hidden" id="activeModelBadge">
+          <span id="activeModelText"></span>
+          <button type="button" id="clearModelFilterBtn" title="清除模型过滤">×</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="dashboard-body" id="dashboardBody">
+    <!-- 未定价提醒横幅（按需显示） -->
+    <div class="glass-banner hidden" id="unpricedBanner">
+      <div class="banner-left">
+        <span class="banner-dot"></span>
+        <span id="unpricedBannerText"></span>
+      </div>
+      <button type="button" class="glass-btn sm-btn" id="jumpPricingBtn">去补充单价</button>
+    </div>
+
+    <!-- KPI 概览卡片区 -->
+    <section class="kpi-grid" aria-label="核心用量指标">
+      <article class="glass-card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">总 Token 消耗</span>
+          <span class="kpi-chip accent-blue" id="kpiRangeTag">本月</span>
+        </div>
+        <div class="kpi-value" id="kpiTotalTokens">--</div>
+        <div class="kpi-sub" id="kpiTotalExact">--</div>
+      </article>
+
+      <article class="glass-card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label" title="未命中 Prompt 缓存的新增输入 Token">新增输入</span>
+          <span class="kpi-chip accent-indigo" id="kpiInputShareChip">--</span>
+        </div>
+        <div class="kpi-value" id="kpiInputTokens">--</div>
+        <div class="kpi-sub" id="kpiInputShare">--</div>
+      </article>
+
+      <article class="glass-card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label" title="Prompt 缓存命中读取 Token">缓存读取</span>
+          <span class="kpi-chip accent-emerald" id="kpiHitRateChip">命中 --</span>
+        </div>
+        <div class="kpi-value" id="kpiCacheRead">--</div>
+        <div class="kpi-sub" id="kpiCacheWrite">缓存写入 --</div>
+      </article>
+
+      <article class="glass-card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label" title="模型生成输出 Token（含思考链）">输出 Token</span>
+          <span class="kpi-chip accent-teal" id="kpiOutShareChip">--</span>
+        </div>
+        <div class="kpi-value" id="kpiOutputTokens">--</div>
+        <div class="kpi-sub" id="kpiOutRatio">--</div>
+      </article>
+
+      <article class="glass-card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">调用次数</span>
+          <span class="kpi-chip accent-slate" id="kpiSessionChip">-- 会话</span>
+        </div>
+        <div class="kpi-value" id="kpiCalls">--</div>
+        <div class="kpi-sub" id="kpiSessions">--</div>
+      </article>
+
+      <article class="glass-card kpi-card kpi-cost-card" id="kpiCostCard" title="点击打开模型单价与汇率配置">
+        <div class="kpi-head">
+          <span class="kpi-label">估算费用</span>
+          <span class="kpi-chip accent-amber" id="kpiCurrencyChip">CNY</span>
+        </div>
+        <div class="kpi-value" id="kpiCost">--</div>
+        <div class="kpi-sub" id="kpiCostSub">按当前单价估算</div>
+      </article>
+    </section>
+
+    <!-- 可视化图表区 -->
+    <section class="charts-layout">
+      <!-- 1. 主趋势图（跨全宽） -->
+      <article class="glass-card chart-card span-full">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Token 与费用消耗趋势</h2>
+            <p class="card-desc">支持按天 / 周 / 月聚合，并切换按软件或按模型堆叠</p>
+          </div>
+          <div class="card-controls">
+            <div class="segmented-pill sm" id="trendMetricToggle">
+              <button type="button" class="seg-btn active" data-metric="tokens">Token</button>
+              <button type="button" class="seg-btn" data-metric="cost">估算费用</button>
+            </div>
+            <div class="segmented-pill sm" id="trendStackToggle">
+              <button type="button" class="seg-btn active" data-stack="source">按软件</button>
+              <button type="button" class="seg-btn" data-stack="model">按模型</button>
+            </div>
+            <div class="segmented-pill sm" id="trendTypeToggle">
+              <button type="button" class="seg-btn active" data-ctype="bar">柱状</button>
+              <button type="button" class="seg-btn" data-ctype="line">折线</button>
+            </div>
+          </div>
+        </div>
+        <div class="chart-box tall" id="trendChart"></div>
+      </article>
+
+      <!-- 2. 软件占比环形图 + 3. 模型 Top 12 -->
+      <article class="glass-card chart-card span-5">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">软件用量占比</h2>
+            <p class="card-desc">点击环形扇区可下钻筛选对应软件</p>
+          </div>
+        </div>
+        <div class="chart-box" id="sourcePieChart"></div>
+      </article>
+
+      <article class="glass-card chart-card span-7">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">模型消耗排行 Top 12</h2>
+            <p class="card-desc">点击条形可过滤查看单个模型走势</p>
+          </div>
+          <div class="card-controls">
+            <div class="segmented-pill sm" id="modelMetricToggle">
+              <button type="button" class="seg-btn active" data-mmetric="tokens">Token</button>
+              <button type="button" class="seg-btn" data-mmetric="cost">估算费用</button>
+            </div>
+          </div>
+        </div>
+        <div class="chart-box" id="modelBarChart"></div>
+      </article>
+
+      <!-- 4. 构成与缓存命中率 + 5. 全年日历热力图 -->
+      <article class="glass-card chart-card span-5">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">输入 / 缓存 / 输出构成</h2>
+            <p class="card-desc">各主要软件 Token 结构与缓存命中率对比</p>
+          </div>
+        </div>
+        <div class="chart-box" id="mixChart"></div>
+      </article>
+
+      <article class="glass-card chart-card span-7">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title" id="heatmapTitle">年度日消耗热力图</h2>
+            <p class="card-desc">展示全年每日 Token 强度分布，点击日期块可定位查看该日明细</p>
+          </div>
+        </div>
+        <div class="chart-box" id="heatmapChart"></div>
+      </article>
+    </section>
+
+    <!-- 多维交互明细表格 -->
+    <section class="glass-card table-section">
+      <div class="card-header table-header">
+        <div class="table-tabs" id="tableTabs">
+          <button type="button" class="tab-btn active" data-tab="source_model">软件 × 模型明细</button>
+          <button type="button" class="tab-btn" data-tab="source">按软件汇总</button>
+          <button type="button" class="tab-btn" data-tab="date">按日期明细</button>
+          <button type="button" class="tab-btn" data-tab="session">会话明细 (含标题)</button>
+        </div>
+        <div class="table-actions">
+          <div class="segmented-pill sm hidden" id="sessionTableSortToggle" title="切换会话排序方式">
+            <button type="button" class="seg-btn active" data-tsort="cost_display">按费用</button>
+            <button type="button" class="seg-btn" data-tsort="last_ts">按提问时间</button>
+            <button type="button" class="seg-btn" data-tsort="total_tokens">按 Token</button>
+          </div>
+          <div class="search-box">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input type="text" id="tableSearchInput" class="glass-input search-input" placeholder="搜索软件、模型、标题或会话 ID..." />
+          </div>
+          <button type="button" class="glass-btn sm-btn" id="exportCsvBtn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>导出 CSV</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table" id="detailTable">
+          <thead id="detailTableHead"></thead>
+          <tbody id="detailTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+    </main>
+  </div>
+
+  <!-- 模型单价管理弹窗 -->
+  <div class="modal-backdrop hidden" id="pricingModal" role="dialog" aria-modal="true" aria-labelledby="pricingModalTitle">
+    <div class="glass-modal">
+      <div class="modal-head">
+        <div>
+          <h3 id="pricingModalTitle">模型单价与费用估算配置</h3>
+          <p>单价单位统一为 <strong>美元 / 百万 Tokens（USD / 1M）</strong>，前端按设定汇率换算显示。</p>
+        </div>
+        <button type="button" class="glass-btn icon-btn" id="closePricingBtn" aria-label="关闭">×</button>
+      </div>
+
+      <div class="modal-toolbar">
+        <div class="inline-field">
+          <label for="pricingCurrencySelect">显示币种</label>
+          <select id="pricingCurrencySelect" class="glass-input">
+            <option value="CNY">人民币 (CNY ¥)</option>
+            <option value="USD">美元 (USD $)</option>
+          </select>
+        </div>
+        <div class="inline-field">
+          <label for="exchangeRateInput">汇率 (1 USD = ¥)</label>
+          <input type="number" id="exchangeRateInput" class="glass-input num-input" step="0.01" min="0.1" value="7.25" />
+        </div>
+        <div class="search-box flex-grow">
+          <input type="text" id="pricingSearchInput" class="glass-input search-input" placeholder="筛选模型名称..." />
+        </div>
+      </div>
+
+      <div class="add-model-row">
+        <input type="text" id="newModelNameInput" class="glass-input" placeholder="新增自定义模型名（如 my-model）" />
+        <input type="number" id="newModelIn" class="glass-input num-input" step="0.001" min="0" placeholder="输入$/M" />
+        <input type="number" id="newModelCr" class="glass-input num-input" step="0.001" min="0" placeholder="缓存读$/M" />
+        <input type="number" id="newModelCw" class="glass-input num-input" step="0.001" min="0" placeholder="缓存写$/M" />
+        <input type="number" id="newModelOut" class="glass-input num-input" step="0.001" min="0" placeholder="输出$/M" />
+        <button type="button" class="glass-btn sm-btn" id="addCustomModelBtn">添加</button>
+      </div>
+
+      <div class="modal-table-wrap">
+        <table class="data-table pricing-table">
+          <thead>
+            <tr>
+              <th>模型名称</th>
+              <th>状态</th>
+              <th class="num">输入 ($/1M)</th>
+              <th class="num">缓存读 ($/1M)</th>
+              <th class="num">缓存写 ($/1M)</th>
+              <th class="num">输出 ($/1M)</th>
+            </tr>
+          </thead>
+          <tbody id="pricingTableBody"></tbody>
+        </table>
+      </div>
+
+      <div class="modal-foot">
+        <button type="button" class="glass-btn danger-ghost" id="resetPricingBtn">恢复默认单价</button>
+        <div class="modal-foot-right">
+          <button type="button" class="glass-btn" id="cancelPricingBtn">取消</button>
+          <button type="button" class="glass-btn primary-btn" id="savePricingBtn">保存并重新计算</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 数据源与目录配置弹窗 -->
+  <div class="modal-backdrop hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="glass-modal modal-md">
+      <div class="modal-head">
+        <div>
+          <h3 id="settingsModalTitle">本地数据源与扫描目录</h3>
+          <p>仅以只读方式读取本机客户端日志与数据库，不会上传任何数据。</p>
+        </div>
+        <button type="button" class="glass-btn icon-btn" id="closeSettingsBtn" aria-label="关闭">×</button>
+      </div>
+
+      <div class="sources-config-list" id="sourcesConfigList"></div>
+
+      <div class="modal-foot">
+        <button type="button" class="glass-btn danger-ghost" id="forceRebuildBtn">全量重建缓存</button>
+        <div class="modal-foot-right">
+          <button type="button" class="glass-btn" id="cancelSettingsBtn">取消</button>
+          <button type="button" class="glass-btn primary-btn" id="saveSettingsBtn">保存并同步</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 会话问答明细弹窗 -->
+  <div class="modal-backdrop hidden" id="sessionDetailModal" role="dialog" aria-modal="true" aria-labelledby="sessionModalTitle">
+    <div class="glass-modal modal-xl">
+      <div class="modal-head">
+        <div class="session-modal-head-info">
+          <div class="session-modal-title-row">
+            <span class="src-badge" id="sessionModalSourceBadge"></span>
+            <h3 id="sessionModalTitle">会话问答明细</h3>
+          </div>
+          <p class="session-modal-id" id="sessionModalIdText"></p>
+        </div>
+        <button type="button" class="glass-btn icon-btn" id="closeSessionModalBtn" aria-label="关闭">×</button>
+      </div>
+
+      <div class="session-summary-strip" id="sessionSummaryStrip"></div>
+      <div class="session-models-strip" id="sessionModelsStrip"></div>
+
+      <div class="modal-toolbar">
+        <div class="inline-field">
+          <label for="sessionModelFilter">模型筛选</label>
+          <select id="sessionModelFilter" class="glass-input">
+            <option value="">全部模型</option>
+          </select>
+        </div>
+        <div class="segmented-pill sm" id="sessionSortToggle">
+          <button type="button" class="seg-btn active" data-ssort="cost_desc">按费用</button>
+          <button type="button" class="seg-btn" data-ssort="order">按提问时间</button>
+          <button type="button" class="seg-btn" data-ssort="tokens_desc">按 Token</button>
+        </div>
+        <div class="search-box flex-grow">
+          <input type="text" id="sessionTurnSearch" class="glass-input search-input" placeholder="搜索该会话中的提问内容或模型名..." />
+        </div>
+      </div>
+
+      <div class="session-note hidden" id="sessionDetailNote"></div>
+      <div class="session-turns-list" id="sessionTurnsList"></div>
+    </div>
+  </div>
+
+  <!-- 轻提示 Toast -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
