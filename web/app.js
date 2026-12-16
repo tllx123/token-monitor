@@ -83,6 +83,21 @@
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const dow = (today.getDay() + 6) % 7; // 周一 = 0
 
+    if (preset === "today") {
+      const d = formatLocalDate(today);
+      return [d, d];
+    }
+    if (preset === "yesterday") {
+      const yest = new Date(today);
+      yest.setDate(today.getDate() - 1);
+      const d = formatLocalDate(yest);
+      return [d, d];
+    }
+    if (preset === "last_3d") {
+      const start = new Date(today);
+      start.setDate(today.getDate() - 2);
+      return [formatLocalDate(start), formatLocalDate(today)];
+    }
     if (preset === "this_week") {
       const start = new Date(today);
       start.setDate(today.getDate() - dow);
@@ -330,6 +345,9 @@
 
   function renderKPIs(kpi) {
     const presetLabels = {
+      today: "今天",
+      yesterday: "昨天",
+      last_3d: "近3天",
       this_week: "本周",
       last_week: "上周",
       last_7d: "近7天",
